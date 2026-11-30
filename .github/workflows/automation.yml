@@ -1,0 +1,39 @@
+name: Pinterest automation
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Tick schedules, generate to the daily limit, or send approved pins now'
+        type: choice
+        choices:
+          - tick
+          - generate
+          - publish
+        default: tick
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pin-studio-automation
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'workflow_dispatch' || vars.PIN_AUTOMATION_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Submit durable job and check status
+        env:
+          PIN_STUDIO_URL: ${{ vars.PIN_STUDIO_URL }}
+          PIN_JOB_TOKEN: ${{ secrets.PIN_JOB_TOKEN }}
+          PIN_JOB_ACTION: ${{ inputs.action || 'tick' }}
+          PIN_JOB_EVENT: ${{ github.event_name }}
+        run: python3 .github/scripts/run_studio_job.py
