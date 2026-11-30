@@ -1,0 +1,17 @@
+services:
+  studio:
+    build: .
+    env_file: .env
+    environment:
+      PIN_HOST_MODE: cloud
+      PIN_DATA_DIR: /data
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - studio_data:/data
+    restart: unless-stopped
+    stop_grace_period: 1m
+
+volumes:
+  studio_data:
+

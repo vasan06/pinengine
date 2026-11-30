@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if group is defined and page == 'settings' %}{{ item_label | title }}{% else %}{{ title }}{% endif %} · Pin Studio</title>
+  <link rel="stylesheet" href="/static/studio.css">
+  <script src="/static/studio.js" defer></script>
+</head>
+<body>
+{% set labels = {'pending':'Pending','approved':'Approved','rejected':'Rejected','failed':'Failed','uncertain':'Needs reconciliation','sending':'Sending','published':'Published','complete':'Complete','running':'Running','queued':'Queued'} %}
+{% macro csrf_field() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% macro pill(label, tone='neutral') %}<span class="pill pill--{{ tone }}">{{ label }}</span>{% endmacro %}
+{% macro notice(message, bad=false) %}
+  <p class="notice{% if bad %} notice--error{% endif %}" role="{{ 'alert' if bad else 'status' }}" tabindex="-1">{{ message }}</p>
+{% endmacro %}
+{% macro pagination(path, state='') %}
+  {% if p > 1 or more %}
+  <nav class="pagination" aria-label="Pagination">
+    {% if p > 1 %}<a class="button button--secondary" href="{{ path }}?p={{ p-1 }}{% if state %}&amp;state={{ state }}{% endif %}">Previous</a>{% endif %}
+    <span>Page {{ p }}</span>
+    {% if more %}<a class="button button--secondary" href="{{ path }}?p={{ p+1 }}{% if state %}&amp;state={{ state }}{% endif %}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+{% endmacro %}
+{% macro timestamp(value) %}
+  {% if value %}<time datetime="{{ value }}">{{ value[:10] }} <span class="time">{{ value[11:16] }} IST</span></time>{% else %}—{% endif %}
+{% endmacro %}
+{% macro job_action(action, text, primary=false, confirm_text='') %}
+<form method="post" action="/actions/{{ action }}" novalidate>
+  {{ csrf_field() }}
+  <button class="button {{ 'button--primary' if primary else 'button--secondary' }}"{% if cfg.paused %} disabled title="Resume automation in Settings to run this job"{% endif %}{% if confirm_text %} data-confirm-title="{{ text }}" data-confirm-message="{{ confirm_text }}"{% endif %}>{{ text }}</button>
+</form>
+{% endmacro %}
+{% macro copy_details(pin) %}
+<details class="pin-details">
+  <summary>Copy, provenance and downloads</summary>
+  <dl class="detail-list">
+    <div><dt>Description</dt><dd>{{ pin.description }}</dd></div>
+    <div><dt>Alt text</dt><dd>{{ pin.alt }}</dd></div>
+    <div><dt>Keywords</dt><dd>{{ pin.keywords | join(', ') }}</dd></div>
+    <div><dt>Concept</dt><dd>{{ pin.concept }}</dd></div>
+    <div><dt>Artwork source</dt><dd>{{ pin.provenance.artwork_provider }} · {{ pin.native_width }} × {{ pin.native_height }} native</dd></div>
+    {% if pin.provenance.board_recommendation %}<div><dt>Suggested board</dt><dd>{{ pin.provenance.board_recommendation }}</dd></div>{% endif %}
+    <div><dt>Copy source</dt><dd>{{ pin.provenance.copy_provider }}</dd></div>
+    {% if pin.provenance.assessment %}<div><dt>Vision assessment</dt><dd>{{ pin.provenance.assessment }}</dd></div>{% endif %}
+  </dl>
+  <div class="actions">
+    <a href="/media/{{ pin.id }}/master" download>Master PNG <span class="nowrap">{{ pin.provenance.master_width }} × {{ pin.provenance.master_height }}</span></a>
+    {% if pin.variant %}<a href="/media/{{ pin.id }}/original" download>Provider original</a>{% endif %}
+    {% if pin.provenance.publish_original_bytes %}<p class="help">Live delivery uses the provider’s original file.</p>{% endif %}
+    {% if pin.provenance.svg or (pin.provenance.vector is defined and pin.provenance.vector) %}
+    <a href="/media/{{ pin.id }}/svg" download>Vector source</a>{% endif %}
+  </div>
+</details>
+{% endmacro %}
+{% macro review_controls(pin) %}
+  {% set active_boards = cfg.boards | selectattr('enabled') | list %}
+  {% if pin.state in ('pending','rejected','failed','approved') %}
+  <form method="post" action="/reviews/{{ pin.id }}/approve" class="approval-form" novalidate>
+    {{ csrf_field() }}
+    <label for="board-{{ pin.id }}">Publishing board</label>
+    {% if active_boards %}
+    <select id="board-{{ pin.id }}" name="board">
+      <option value=""{% if not pin.board and not pin.board_hint %} selected{% endif %}>Choose a board</option>
+      {% for board in active_boards %}
+      <option value="{{ board.pinterest_id }}"{% if board.pinterest_id == (pin.board or pin.board_hint) %} selected{% endif %}>{{ board.name }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <input id="board-{{ pin.id }}" name="board" type="text" inputmode="numeric" autocomplete="off" maxlength="30"
+      value="{{ pin.board or pin.board_hint or '' }}" placeholder="Pinterest board ID">
+    {% endif %}
+    {% if cfg.dry_run %}<p class="help">A board is optional for dry runs.</p>{% endif %}
+    <button class="button button--primary">{{ 'Update approval' if pin.state == 'approved' else ('Approve again' if pin.state != 'pending' else 'Approve pin') }}</button>
+  </form>
+  {% endif %}
+  {% if pin.state in ('pending','approved','failed','rejected') %}
+  <div class="actions review-actions">
+    {% if pin.state in ('pending','approved','failed') %}
+    <form method="post" action="/reviews/{{ pin.id }}/reject" novalidate>
+      {{ csrf_field() }}<button class="button button--secondary">{{ 'Revoke approval' if pin.state == 'approved' else 'Reject' }}</button>
+    </form>
+    {% endif %}
+    {% if pin.state in ('pending','rejected') %}
+    <form method="post" action="/reviews/{{ pin.id }}/regenerate" novalidate>
+      {{ csrf_field() }}<button class="button button--secondary" data-confirm-title="Regenerate pin" data-confirm-message="A successful regeneration replaces this draft with a new pin for review.">Regenerate</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if pin.state == 'approved' %}
+  <p class="help">Board {{ pin.board or 'unassigned' }}{% if pin.simulated %} · Dry run complete{% endif %}{% if pin.retry_at %} · Retry after {{ timestamp(pin.retry_at) }}{% endif %}</p>
+  {% elif pin.state == 'uncertain' %}
+  <form method="post" action="/reviews/{{ pin.id }}/reconcile" class="approval-form" novalidate>
+    {{ csrf_field() }}
+    <p class="help">Check board {{ pin.board }} on Pinterest before updating this pin.</p>
+    <label for="external-{{ pin.id }}">Published Pinterest pin ID</label>
+    <input id="external-{{ pin.id }}" name="external_id" type="text" inputmode="numeric" maxlength="30" autocomplete="off">
+    <label class="check"><input type="checkbox" name="confirmed"> I checked the board and the pin is absent</label>
+    <button class="button button--primary" data-confirm-title="Reconcile delivery" data-confirm-message="Save the Pinterest pin ID, or confirm the checked absence and return this item for review.">Reconcile delivery</button>
+  </form>
+  {% elif pin.state == 'sending' %}<p class="help">A delivery attempt is in progress.</p>{% endif %}
+{% endmacro %}
+{% macro pin_card(pin, actions=false) %}
+<article class="pin-card">
+  <a class="pin-image" href="/media/{{ pin.id }}/preview" aria-label="Full preview of {{ pin.title }}">
+    <img src="/media/{{ pin.id }}/preview" width="1000" height="1500" loading="lazy" alt="{{ pin.alt }}">
+  </a>
+  <div class="pin-info">
+    <div class="pin-meta"><span>{{ pin.category | replace('_',' ') | title }}</span>{{ pill(labels[pin.state], 'good' if pin.state in ('approved','published') else ('warn' if pin.state in ('failed','uncertain') else 'neutral')) }}</div>
+    <h3>{{ pin.title }}</h3>
+    {% if pin.state == 'published' %}<p class="help">{{ timestamp(pin.sent) }}</p>{% endif %}
+    {{ copy_details(pin) }}
+    {% if actions %}{{ review_controls(pin) }}{% endif %}
+  </div>
+</article>
+{% endmacro %}
+<a class="skip-link" href="#main">Skip to main content</a>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">P</span><span>Pin Studio<small>Pinterest automation</small></span></a>
+    <nav class="nav" aria-label="Studio">
+      {% for id, label in nav.items() %}
+      <a href="{{ '/' if id == 'overview' else '/' ~ id }}"{% if id == page %} aria-current="page"{% endif %}>
+        <span>{{ label }}</span>{% if id == 'review' and counts.get('pending',0) %}<span class="nav-count">{{ counts.get('pending') }}</span>{% endif %}
+      </a>
+      {% endfor %}
+    </nav>
+    <div class="sidebar-footer"><span class="status-dot{% if cfg.paused %} status-dot--paused{% endif %}" aria-hidden="true"></span>{{ 'Automation paused' if cfg.paused else 'Automation enabled' }}</div>
+  </aside>
+  <main id="main" class="workspace">
+    <header class="page-header">
+      <div>
+        <h1>{% if group is defined and page == 'settings' %}{{ {'boards':'Boards','styles':'Image styles','resolutions':'Master resolutions'}[group] }}{% else %}{{ title }}{% endif %}</h1>
+        <p class="page-context"><time datetime="{{ today }}">{{ today }}</time> · India Standard Time</p>
+      </div>
+      <div class="header-actions">
+        {% if cfg.paused %}{{ pill('Paused','warn') }}{% endif %}
+        {{ pill('Dry run' if cfg.dry_run else 'Live publishing','mode' if cfg.dry_run else 'warn') }}
+        {% if page == 'overview' %}{{ job_action('generate','Generate batch',true) }}{% endif %}
+      </div>
+    </header>
+    {% set error = request.query_params.get('error') %}
+    {% set success = request.query_params.get('success') %}
+    {% if issue %}{{ notice(issue,true) }}{% elif error %}{{ notice(error,true) }}{% elif success %}{{ notice(success) }}{% endif %}
+    {% if page == 'overview' %}
+    <section class="metric-grid" aria-label="Studio activity">
+      <article class="metric"><h2>Generated today</h2><p>{{ metrics.generated }} <small>/ {{ cfg.daily_count }}</small></p><span>Daily generation</span></article>
+      <article class="metric"><h2>Pending approval</h2><p>{{ counts.get('pending',0) }}</p><a href="/review">Open review queue</a></article>
+      <article class="metric"><h2>Published today</h2><p>{{ metrics.published }}</p><a href="/history">View history</a></article>
+      <article class="metric"><h2>Simulated deliveries</h2><p>{{ metrics.simulations }}</p><span>All time</span></article>
+    </section>
+    <section class="section" aria-labelledby="overview-review">
+      <div class="section-head"><div><h2 id="overview-review">Review queue</h2><p>Preview artwork and copy before approving individual pins.</p></div><a class="button button--secondary" href="/review">View queue</a></div>
+      {% if rows %}
+      <div class="pin-grid">{% for pin in rows %}{{ pin_card(pin) }}{% endfor %}</div>
+      {% else %}
+      <div class="empty empty--feature"><div class="empty-glyph" aria-hidden="true"><i></i><i></i><i></i></div><div><h3>No pins waiting for review</h3><p>Generate a batch to preview artwork and draft copy here.</p></div></div>
+      {% endif %}
+    </section>
+    <section class="section" aria-labelledby="jobs-title">
+      <div class="section-head"><div><h2 id="jobs-title">Recent jobs</h2><p>Generation, scheduled checks and publishing results.</p></div><div class="actions">{{ job_action('tick','Run schedule check') }}{{ job_action('publish','Run dry publish' if cfg.dry_run else 'Publish approved pins', false, '' if cfg.dry_run else 'Send approved pins immediately within the daily limit.') }}<a class="button button--secondary" href="/" aria-label="Refresh job status">Refresh</a></div></div>
+      {% if cfg.paused %}<p class="help">Resume automation in <a href="/settings">Settings</a> to run jobs.</p>{% endif %}
+      {% if jobs %}<div class="table-wrap" tabindex="0" role="region" aria-label="Recent jobs"><table><thead><tr><th scope="col">Action</th><th scope="col">Status</th><th scope="col">Updated</th><th scope="col">Result</th></tr></thead><tbody>
+      {% for job in jobs %}<tr><td>{{ {'tick':'Schedule check','generate':'Generate','publish':'Publish','regenerate':'Regenerate'}[job.action] }}</td><td>{{ pill(labels[job.state], 'good' if job.state == 'complete' else ('warn' if job.state == 'failed' else 'neutral')) }}</td><td>{{ timestamp(job.updated) }}</td><td>
+      {% if job.result.message %}{{ job.result.message }}{% elif job.result %}{% for key, value in job.result.items() %}<span class="job-result">{{ key | replace('_',' ') | capitalize }} {% if value is mapping %}{% for name, count in value.items() %}{{ count }} {{ name }}{% if not loop.last %}, {% endif %}{% else %}0{% endfor %}{% else %}{{ value if value is not sameas true else 'yes' }}{% endif %}</span>{% endfor %}{% else %}—{% endif %}
+      </td></tr>{% endfor %}</tbody></table></div>
+      {% else %}<p class="compact-empty">No jobs recorded yet.</p>{% endif %}
+    </section>
+    {% elif page == 'review' %}
+    <nav class="subnav" aria-label="Review status">
+      {% for status in states %}<a href="/review?state={{ status }}"{% if status == state %} aria-current="page"{% endif %}>{{ labels[status] }} <span>{{ counts.get(status,0) }}</span></a>{% endfor %}
+    </nav>
+    {% if rows %}
+    <div class="pin-grid">{% for pin in rows %}{{ pin_card(pin,true) }}{% endfor %}</div>
+    {% else %}
+    <section class="empty"><div><h2>{{ 'No pins waiting for approval' if state == 'pending' else 'No pins in this status' }}</h2><p>{{ 'Generate a batch from Overview to add pins for review.' if state == 'pending' else 'Choose another status to see more pins.' }}</p>{% if state == 'pending' %}<a class="button button--secondary" href="/">Open Overview</a>{% endif %}</div></section>
+    {% endif %}
+    {{ pagination('/review',state) }}
+    {% elif page == 'history' %}
+    {% if rows %}<div class="pin-grid">{% for pin in rows %}{{ pin_card(pin) }}{% endfor %}</div>
+    {% else %}<section class="empty"><div><h2>No published pins yet</h2><p>Confirmed Pinterest deliveries appear here. Dry runs are recorded on Overview.</p><a class="button button--secondary" href="/review">Open review queue</a></div></section>{% endif %}
+    {{ pagination('/history') }}
+    {% elif page == 'analytics' %}
+    <section class="metric-grid" aria-label="Analytics totals">
+      <article class="metric"><h2>Generated today</h2><p>{{ metrics.generated }}</p><span>IST</span></article>
+      <article class="metric"><h2>Published today</h2><p>{{ metrics.published }}</p><span>Confirmed deliveries</span></article>
+      <article class="metric"><h2>Simulated deliveries</h2><p>{{ metrics.simulations }}</p><span>All time</span></article>
+      <article class="metric"><h2>API budget reserved</h2><p class="metric-money">${{ '%.4f' | format(metrics.reserved / 1000000) }}</p><span>Today · estimated USD</span></article>
+    </section>
+    {% if remote is defined %}
+    <section class="section" aria-labelledby="remote-title"><div class="section-head"><div><h2 id="remote-title">{{ remote_title }}</h2><p>Pinterest metrics for the last seven completed days.</p></div></div><pre class="response-data" tabindex="0" aria-label="Pinterest metrics response">{{ remote }}</pre></section>
+    {% endif %}
+    <section class="section" aria-labelledby="analytics-pins"><div class="section-head"><div><h2 id="analytics-pins">Pinterest performance</h2><p>Load impressions, saves and outbound clicks for recent published pins.</p></div></div>
+    {% if rows %}<div class="table-wrap" tabindex="0" role="region" aria-label="Published pins analytics"><table><thead><tr><th scope="col">Pin</th><th scope="col">Published</th><th scope="col">Metrics</th></tr></thead><tbody>
+      {% for pin in rows %}<tr><td>{{ pin.title }}</td><td>{{ timestamp(pin.sent) }}</td><td><form method="post" action="/analytics/{{ pin.id }}" novalidate>{{ csrf_field() }}<button class="button button--secondary" aria-label="Load metrics for {{ pin.title }}">Load metrics</button></form></td></tr>{% endfor %}
+    </tbody></table></div>{% else %}<p class="compact-empty">Publish a pin to see its Pinterest performance here.</p>{% endif %}
+    </section>
+    {% elif page == 'logs' %}
+    <section class="section" aria-labelledby="event-title"><div class="section-head"><div><h2 id="event-title">Activity and errors</h2><p>Review job failures, provider warnings and delivery events.</p></div></div>
+    {% if entries %}<div class="table-wrap" tabindex="0" role="region" aria-label="Activity and errors"><table><thead><tr><th scope="col">Time</th><th scope="col">Level</th><th scope="col">Event</th></tr></thead><tbody>
+      {% for event in entries %}<tr><td>{{ timestamp(event.at) }}</td><td>{{ pill(event.level | capitalize, 'danger' if event.level == 'error' else ('warn' if event.level == 'warning' else 'neutral')) }}</td><td>{{ event.message }}</td></tr>{% endfor %}
+    </tbody></table></div>{% else %}<p class="compact-empty">No activity has been recorded.</p>{% endif %}</section>
+    {{ pagination('/logs') }}
+    {% elif group is defined %}
+    {% if page == 'settings' %}
+    <nav class="subnav" aria-label="Settings"><a href="/settings">Automation</a><a href="/configure/boards"{% if group == 'boards' %} aria-current="page"{% endif %}>Boards</a><a href="/configure/styles"{% if group == 'styles' %} aria-current="page"{% endif %}>Image styles</a><a href="/configure/resolutions"{% if group == 'resolutions' %} aria-current="page"{% endif %}>Master resolutions</a></nav>
+    {% endif %}
+    <div class="config-grid">
+      <section class="panel" aria-labelledby="list-title">
+        <div class="panel-heading"><h2 id="list-title">{{ 'Configured ' ~ title | lower if page != 'settings' else 'Configured entries' }}</h2><span class="help">{{ entries | length }}</span></div>
+        {% if entries %}
+        <ul class="config-list">
+          {% for entry in entries %}
+          <li>
+            <a href="/configure/{{ group }}?edit={{ entry.id }}"{% if entry.id == editing %} aria-current="true"{% endif %}>
+              <span class="config-entry"><strong>{{ entry.name }}</strong>
+              <span>
+                {% if group == 'schedule' %}{{ entry.time }} IST · {{ entry.job | capitalize }}
+                {% elif group == 'providers' %}{{ entry.kind | capitalize }} · Priority {{ entry.priority }}
+                {% elif group == 'boards' %}{{ entry.pinterest_id }}
+                {% elif group == 'styles' %}{{ entry.algorithm | title }} · {{ entry.palette | title }}
+                {% elif group == 'resolutions' %}{{ entry.width }} × {{ entry.height }}
+                {% else %}{{ entry.id }}{% endif %}
+              </span></span>
+              {{ pill('Enabled' if entry.enabled else 'Disabled','good' if entry.enabled else 'neutral') }}
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}<p class="compact-empty">No entries configured. Add one using the form.</p>{% endif %}
+      </section>
+      <section class="panel edit-panel" aria-labelledby="edit-title">
+        <div class="panel-heading"><h2 id="edit-title">{{ 'Edit' if editing else 'Add' }} {{ item_label | lower }}</h2>{% if editing %}<a href="/configure/{{ group }}">Add new</a>{% endif %}</div>
+        <form method="post" action="/configure/{{ group }}" class="settings-form" novalidate>
+          {{ csrf_field() }}<input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="edit" value="{{ editing }}">
+          <div class="form-field"><label for="config-name">Name</label><input id="config-name" name="name" type="text" maxlength="75" value="{{ item.name or '' }}" required autocomplete="off"></div>
+          {% if not editing %}<div class="form-field"><label for="config-id">ID</label><input id="config-id" name="id" type="text" maxlength="40" value="{{ item.id or '' }}" required autocomplete="off" aria-describedby="help-id"><p class="help" id="help-id">Lowercase letters, numbers, hyphens and underscores.</p></div>{% endif %}
+          {% for field, label, kind in fields %}
+          <div class="form-field">
+            <label for="config-{{ field }}">{{ label }}</label>
+            {% set field_help = field in ('key_env','models','cost_microusd','styles','endpoint') %}
+            {% if kind in options %}
+            <select id="config-{{ field }}" name="{{ field }}">{% for value, display in options[kind] %}<option value="{{ value }}"{% if item[field] == value %} selected{% endif %}>{{ display }}</option>{% endfor %}</select>
+            {% elif kind in ('textarea','json') %}
+            <textarea class="resize-none {% if kind == 'json' %}code-field{% endif %}" id="config-{{ field }}" name="{{ field }}" rows="{{ 4 if kind == 'json' else 3 }}"{% if kind == 'json' %} spellcheck="false"{% endif %}{% if field_help %} aria-describedby="help-{{ field }}"{% endif %}>{{ item[field] }}</textarea>
+            {% else %}
+            <input id="config-{{ field }}" type="{{ kind if kind in ('number','time','url') else 'text' }}" name="{{ field }}" value="{{ item[field] }}"{% if field in ('pinterest_id','days') %} inputmode="{{ 'numeric' if field == 'pinterest_id' else 'text' }}"{% endif %} autocomplete="off"{% if field_help %} aria-describedby="help-{{ field }}"{% endif %}>
+            {% endif %}
+            {% if field_help %}<p class="help" id="help-{{ field }}">
+              {% if field == 'key_env' %}Enter the variable name. Set its value in the server environment or secret manager.
+              {% elif field == 'models' %}Map each supported capability to its model ID. {% if item.kind in capabilities %}This adapter supports {{ capabilities[item.kind] | join(', ') }}.{% endif %}
+              {% elif field == 'cost_microusd' %}Set one upper-bound cost per enabled capability. 10,000 micro-USD is $0.01.
+              {% elif field == 'endpoint' %}Overrides must be on the server’s endpoint allowlist.
+              {% else %}Leave blank to use any enabled style.{% endif %}
+            </p>{% endif %}
+          </div>
+          {% endfor %}
+          <label class="check"><input type="checkbox" name="enabled"{% if item.enabled %} checked{% endif %}> Enabled</label>
+          <div class="actions form-actions">
+            <button class="button button--primary" type="submit" name="action" value="save">{{ 'Save changes' if editing else 'Add ' ~ (item_label | lower) }}</button>
+            {% if editing %}<a class="button button--secondary" href="/configure/{{ group }}">Cancel</a>{% endif %}
+          </div>
+        </form>
+        {% if editing %}
+        <div class="maintenance">
+          {% if group == 'providers' %}
+          <form method="post" action="/configure/{{ group }}" novalidate>
+            {{ csrf_field() }}<input type="hidden" name="edit" value="{{ editing }}">
+            <button class="button button--secondary" name="action" value="probe">Check provider health</button>
+          </form>
+          {% if health.get(editing) %}<p class="help" role="status">{{ health[editing] }}</p>{% endif %}
+          {% endif %}
+          <form method="post" action="/configure/{{ group }}" novalidate>
+            {{ csrf_field() }}<input type="hidden" name="edit" value="{{ editing }}"><input type="hidden" name="revision" value="{{ revision }}">
+            <button class="button button--danger" name="action" value="delete" data-confirm-title="Delete {{ item_label | lower }}" data-confirm-message="Remove {{ item.name }} from Studio configuration.">Delete {{ item_label | lower }}</button>
+          </form>
+        </div>
+        {% endif %}
+      </section>
+    </div>
+    {% elif page == 'settings' %}
+    {% set current = draft if draft is defined else cfg %}
+    <nav class="subnav" aria-label="Settings"><a href="/settings" aria-current="page">Automation</a><a href="/configure/boards">Boards</a><a href="/configure/styles">Image styles</a><a href="/configure/resolutions">Master resolutions</a></nav>
+    <section class="panel settings-panel" aria-labelledby="automation-settings">
+      <div class="panel-heading"><h2 id="automation-settings">Automation and publishing</h2></div>
+      <form method="post" action="/settings" class="settings-form" novalidate data-settings data-was-dry="{{ 'true' if cfg.dry_run else 'false' }}" data-was-paid="{{ 'true' if cfg.paid_enabled else 'false' }}">
+        {{ csrf_field() }}<input type="hidden" name="revision" value="{{ revision }}">
+        <div class="form-field"><label for="daily-count">Daily pin limit</label><input id="daily-count" name="daily_count" type="number" min="0" max="50" value="{{ current.daily_count }}" required></div>
+        <label class="check"><input type="checkbox" name="paused"{% if current.paused %} checked{% endif %}> Pause automation</label>
+        <div class="check-field"><label class="check"><input type="checkbox" name="dry_run"{% if current.dry_run %} checked{% endif %} aria-describedby="dry-help"> Dry-run publishing</label><p id="dry-help" class="help">Simulate delivery for approved pins. Live publishing requires a Pinterest access token and a destination board.</p></div>
+        <div class="check-field"><label class="check"><input type="checkbox" name="paid_enabled"{% if current.paid_enabled %} checked{% endif %} aria-describedby="paid-help"> Allow paid provider calls</label><p id="paid-help" class="help">Providers also need valid server-side credentials and a reserved cost per attempt.</p></div>
+        <div class="form-field"><label for="daily-budget">Daily provider budget · micro-USD</label><input id="daily-budget" name="daily_budget_microusd" type="number" min="0" max="100000000" value="{{ current.daily_budget_microusd }}" aria-describedby="budget-help"><p id="budget-help" class="help">1,000,000 micro-USD is $1. Budget reservations use the configured per-attempt estimates.</p></div>
+        <div class="form-field"><label for="artwork-mode">Artwork mode</label><select id="artwork-mode" name="artwork_mode"><option value="raster"{% if current.artwork_mode == 'raster' %} selected{% endif %}>Raster</option><option value="vector"{% if current.artwork_mode == 'vector' %} selected{% endif %}>Vector</option></select></div>
+        <label class="check"><input type="checkbox" name="assess_vision"{% if current.assess_vision %} checked{% endif %}> Use a configured vision provider to assess artwork</label>
+        <div class="form-field"><label for="trends">Pinterest Trends region</label><input id="trends" name="trend_region" type="text" maxlength="2" value="{{ current.trend_region }}" autocomplete="off" aria-describedby="trends-help"><p id="trends-help" class="help">Optional two-letter region from Pinterest Trends. Leave blank to use editorial keywords.</p></div>
+        <div class="form-actions"><button class="button button--primary">Save settings</button></div>
+      </form>
+    </section>
+    {% endif %}
+  </main>
+</div>
+<dialog id="action-confirm" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <form method="dialog" class="confirm-body" novalidate>
+    <h2 id="confirm-title"></h2><p id="confirm-message"></p>
+    <div class="actions"><button class="button button--secondary" value="cancel" autofocus>Cancel</button><button class="button button--primary" id="confirm-action" value="confirm">Confirm</button></div>
+  </form>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,6 @@
+**
+!requirements.txt
+!pinengine/
+!pinengine/**
+**/__pycache__/
+**/*.py[cod]
